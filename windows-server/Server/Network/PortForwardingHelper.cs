@@ -40,27 +40,41 @@ public class PortForwardingHelper
         return null;
     }
 
+    /// <summary>
+    /// Best LAN IPv4 for on-network clients. Prefers Ethernet/Wi‑Fi RFC1918 addresses and
+    /// skips APIPA (169.254/16), loopback, and VPN/tunnel adapters (e.g. Tailscale) that often
+    /// advertise fake high link speeds and would otherwise win a naive Speed sort — even when
+    /// Tailscale is only half-up with a link-local address.
+    /// </summary>
     public static IPAddress? GetLocalIPAddress()
     {
         try
         {
-            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(ni => ni.OperationalStatus == OperationalStatus.Up &&
-                           ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                .OrderByDescending(ni => ni.Speed);
+            IPAddress? best = null;
+            var bestScore = int.MinValue;
 
-            foreach (var ni in interfaces)
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
-                var props = ni.GetIPProperties();
-                var ipv4 = props.UnicastAddresses
-                    .FirstOrDefault(addr => addr.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-                                          !IPAddress.IsLoopback(addr.Address));
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
 
-                if (ipv4 != null)
+                var props = ni.GetIPProperties();
+                foreach (var uni in props.UnicastAddresses)
                 {
-                    return ipv4.Address;
+                    var addr = uni.Address;
+                    if (addr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(addr)) continue;
+
+                    var score = ScoreLocalCandidate(ni, addr, props);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = addr;
+                    }
                 }
             }
+
+            return best;
         }
         catch
         {
@@ -68,6 +82,61 @@ public class PortForwardingHelper
         }
 
         return null;
+    }
+
+    private static int ScoreLocalCandidate(NetworkInterface ni, IPAddress addr, IPInterfaceProperties props)
+    {
+        var bytes = addr.GetAddressBytes();
+        // Never surface APIPA / failed-DHCP link-local as "the" LAN address.
+        if (bytes[0] == 169 && bytes[1] == 254) return -10_000;
+
+        var name = $"{ni.Name} {ni.Description}";
+        var isTunnelName = name.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("VPN", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Hamachi", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("VMware", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase);
+
+        var isTunnelType = ni.NetworkInterfaceType is NetworkInterfaceType.Tunnel
+            or NetworkInterfaceType.Ppp
+            or NetworkInterfaceType.Unknown;
+
+        // Tailscale / CGNAT 100.64/10 — fine as a secondary path, not the primary LAN tip.
+        var isCgnat = bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127;
+
+        var isRfc1918 =
+            bytes[0] == 10
+            || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+            || (bytes[0] == 192 && bytes[1] == 168);
+
+        var hasGateway = props.GatewayAddresses.Any(g =>
+            g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            && !g.Address.Equals(IPAddress.Any));
+
+        var score = 0;
+        if (isRfc1918) score += 500;
+        if (hasGateway) score += 200;
+
+        score += ni.NetworkInterfaceType switch
+        {
+            NetworkInterfaceType.Ethernet => 100,
+            NetworkInterfaceType.Wireless80211 => 80,
+            NetworkInterfaceType.GigabitEthernet => 100,
+            _ => 0
+        };
+
+        if (isTunnelName || isTunnelType || isCgnat) score -= 400;
+
+        // Mild speed preference among real LAN NICs only (avoid 100 Gbps virtual tunnels).
+        if (!isTunnelName && !isTunnelType && ni.Speed > 0)
+            score += (int)Math.Min(ni.Speed / 1_000_000_000L, 20); // up to +20 for multi‑GbE
+
+        return score;
     }
 
     public static void PrintPortForwardingInstructions(int port)

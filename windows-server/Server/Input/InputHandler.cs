@@ -270,10 +270,12 @@ public class InputHandler
         }
         _lastButtonState = buttonState;
 
-        // Handle wheel
+        // Handle wheel. WHEEL_DELTA is 120 per notch; allow multiple notches per
+        // packet so touch/trackpad-style scrolling can keep up with finger speed
+        // (a ±120 clamp forced one notch per message and felt painfully slow).
         if (wheelDelta != 0)
         {
-            var clampedWheelDelta = (short)Math.Clamp((int)wheelDelta, -120, 120);
+            var clampedWheelDelta = (short)Math.Clamp((int)wheelDelta, -2400, 2400);
             var input = new INPUT { type = INPUT_MOUSE };
             // Use unchecked cast to preserve two's complement for negative values
             input.U.mi.mouseData = unchecked((uint)clampedWheelDelta);

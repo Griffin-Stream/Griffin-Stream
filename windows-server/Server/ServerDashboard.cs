@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -32,7 +33,10 @@ public static class ServerDashboard
 
     private static Button? _debugButton;
     private static Button? _updateButton;
+    private static Button? _firewallButton;
     private static Label? _versionLabel;
+    private static Label? _firewallHelp;
+    private static Label? _firewallStatus;
 
     // Paragraph labels whose wrap width tracks the (resizable) window width.
     private static Label? _instructions;
@@ -134,9 +138,8 @@ public static class ServerDashboard
         // Size to content (no scrollbar) once layout is known, then center + round the corners.
         form.Load += (_, _) =>
         {
-            var content = form.Controls.OfType<TableLayoutPanel>().FirstOrDefault();
-            int contentHeight = content?.PreferredSize.Height ?? 600;
-            form.ClientSize = new Size(FormWidth, TitleBarHeight + contentHeight);
+            RefreshFirewallUi();
+            FitFormToContent(form);
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
             form.Location = new Point(wa.X + (wa.Width - form.Width) / 2, wa.Y + (wa.Height - form.Height) / 2);
             form.ApplyRoundedCorners();
@@ -217,8 +220,7 @@ public static class ServerDashboard
 
         _instructions = new Label
         {
-            Text = "In the Griffin Stream app, tap Scan (or type the address above), then enter this " +
-                   "PIN to pair. You only need the PIN the first time you add a device.",
+            Text = "In the Griffin Stream app, tap Scan (or type the address above), then enter this PIN to pair the first time.",
             Font = new Font("Segoe UI", 9f),
             ForeColor = TextSecondary,
             AutoSize = true,
@@ -228,6 +230,7 @@ public static class ServerDashboard
         };
         stack.Controls.Add(_instructions);
 
+        stack.Controls.Add(BuildNetworkAccessSection());
         stack.Controls.Add(BuildFooter());
 
         _closeNote = new Label
@@ -243,6 +246,54 @@ public static class ServerDashboard
         stack.Controls.Add(_closeNote);
 
         return stack;
+    }
+
+    private static Control BuildNetworkAccessSection()
+    {
+        var panel = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 14, 0, 0)
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        // Shown only when rules are missing (see RefreshFirewallUi).
+        _firewallHelp = new Label
+        {
+            Text = "Phones on your Wi-Fi need a one-time Windows Firewall allow for ports 8888 and 8889.",
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = TextMuted,
+            AutoSize = true,
+            MaximumSize = new Size(ContentWidth, 0),
+            BackColor = Color.Transparent,
+            Margin = new Padding(2, 0, 2, 8),
+            Visible = false
+        };
+        panel.Controls.Add(_firewallHelp);
+
+        _firewallButton = MakeSecondaryButton("Allow phone connections");
+        _firewallButton.Margin = new Padding(0, 0, 8, 4);
+        _firewallButton.Visible = false;
+        _firewallButton.Click += OnAllowPhoneConnectionsClicked;
+        panel.Controls.Add(_firewallButton);
+
+        _firewallStatus = new Label
+        {
+            Text = "",
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = TextSecondary,
+            AutoSize = true,
+            MaximumSize = new Size(ContentWidth, 0),
+            BackColor = Color.Transparent,
+            Margin = new Padding(2, 2, 2, 0),
+            Visible = false
+        };
+        panel.Controls.Add(_firewallStatus);
+
+        return panel;
     }
 
     private static Control BuildHero()
@@ -504,6 +555,172 @@ public static class ServerDashboard
         button.Text = original;
         button.Enabled = true;
         if (_licenseBody != null) { _licenseBody.ForeColor = ok ? Green : Danger; _licenseBody.Text = message; }
+    }
+
+    private static void OnAllowPhoneConnectionsClicked(object? sender, EventArgs e)
+    {
+        var button = _firewallButton;
+        var form = _form;
+        if (button == null || form == null || form.IsDisposed) return;
+
+        var helper = Path.Combine(AppContext.BaseDirectory, "firewall-allow.vbs");
+        if (!File.Exists(helper))
+        {
+            ShowFirewallError(
+                "Couldn't find the firewall helper next to Server.exe. Reinstall Griffin Stream Server, then try again.");
+            return;
+        }
+
+        button.Enabled = false;
+        var original = button.Text;
+        button.Text = "Waiting for permission…";
+        ClearFirewallError();
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "wscript.exe"),
+                Arguments = $"//B //Nologo \"{helper}\"",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = AppContext.BaseDirectory
+            };
+            using var process = Process.Start(psi);
+            if (process == null)
+            {
+                ShowFirewallError(
+                    "Permission was not granted. You can try again, or allow Griffin Stream manually in Windows Firewall.");
+                return;
+            }
+            process.WaitForExit();
+            if (process.ExitCode == 0)
+            {
+                RefreshFirewallUi();
+                FitFormToContent(form);
+            }
+            else
+            {
+                ShowFirewallError(
+                    "Permission was not granted. You can try again, or allow Griffin Stream manually in Windows Firewall.");
+            }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // User cancelled the UAC prompt.
+            ShowFirewallError(
+                "Permission was not granted. You can try again, or allow Griffin Stream manually in Windows Firewall.");
+        }
+        catch (Exception ex)
+        {
+            ShowFirewallError($"Couldn't update Windows Firewall: {ex.Message}");
+        }
+        finally
+        {
+            button.Text = original;
+            button.Enabled = true;
+        }
+    }
+
+    private const string FirewallTcpRuleName = "Griffin Stream Server (TCP 8888)";
+    private const string FirewallUdpRuleName = "Griffin Stream Server (UDP 8889)";
+
+    /// <summary>
+    /// Read-only check (no elevation). OK only when both Connect (TCP) and Scan (UDP) rules exist.
+    /// </summary>
+    private static bool ArePhoneFirewallRulesPresent()
+        => FirewallRuleExists(FirewallTcpRuleName) && FirewallRuleExists(FirewallUdpRuleName);
+
+    private static bool FirewallRuleExists(string displayName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "netsh",
+                Arguments = $"advfirewall firewall show rule name=\"{displayName}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var process = Process.Start(psi);
+            if (process == null) return false;
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit(3000);
+            if (process.ExitCode != 0) return false;
+            return output.IndexOf("No rules match", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// State-driven firewall chrome: quiet status when rules exist; short CTA only when missing.
+    /// </summary>
+    private static void RefreshFirewallUi()
+    {
+        var help = _firewallHelp;
+        var button = _firewallButton;
+        var status = _firewallStatus;
+        if (help == null || button == null || status == null) return;
+
+        void Apply()
+        {
+            if (ArePhoneFirewallRulesPresent())
+            {
+                help.Visible = false;
+                button.Visible = false;
+                status.Text = "Phone connections allowed";
+                status.ForeColor = Green;
+                status.Visible = true;
+            }
+            else
+            {
+                help.Visible = true;
+                button.Visible = true;
+                status.Text = "";
+                status.Visible = false;
+            }
+        }
+
+        var form = _form;
+        if (form != null && !form.IsDisposed && form.InvokeRequired) form.BeginInvoke(Apply);
+        else Apply();
+    }
+
+    private static void ShowFirewallError(string message)
+    {
+        var help = _firewallHelp;
+        var button = _firewallButton;
+        var status = _firewallStatus;
+        if (help == null || button == null || status == null) return;
+
+        help.Visible = true;
+        button.Visible = true;
+        status.Text = message;
+        status.ForeColor = Danger;
+        status.Visible = true;
+    }
+
+    private static void ClearFirewallError()
+    {
+        var status = _firewallStatus;
+        if (status == null) return;
+        status.Text = "";
+        status.Visible = false;
+    }
+
+    private static void FitFormToContent(DashboardForm form)
+    {
+        if (form.IsDisposed) return;
+        var content = form.Controls.OfType<TableLayoutPanel>().FirstOrDefault();
+        int contentHeight = content?.PreferredSize.Height ?? 600;
+        form.ClientSize = new Size(FormWidth, TitleBarHeight + contentHeight);
+        form.ApplyRoundedCorners();
     }
 
     private static async void OnUpdateClicked(object? sender, EventArgs e)

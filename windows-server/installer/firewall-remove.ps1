@@ -1,10 +1,10 @@
-# Removes the inbound Windows Firewall rule for Griffin Stream Server.
-# Must be run as Administrator (the uninstaller launches it with a UAC prompt).
+# Thin wrapper so older docs/tools that call the .ps1 still work.
+# Prefer firewall-remove.cmd (no PowerShell window).
 $ErrorActionPreference = 'SilentlyContinue'
-$ruleName = 'Griffin Stream Server (TCP 8888)'
-if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) {
-    Remove-NetFirewallRule -DisplayName $ruleName
-    Write-Host "Firewall rule removed."
-} else {
-    Write-Host "No firewall rule to remove."
+$cmd = Join-Path $PSScriptRoot 'firewall-remove.cmd'
+if (-not (Test-Path -LiteralPath $cmd)) {
+    Write-Host "No firewall-remove.cmd found."
+    exit 0
 }
+$p = Start-Process -FilePath $cmd -Wait -PassThru -WindowStyle Hidden
+exit $p.ExitCode
