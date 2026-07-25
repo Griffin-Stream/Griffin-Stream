@@ -563,7 +563,7 @@ public static class ServerDashboard
         var form = _form;
         if (button == null || form == null || form.IsDisposed) return;
 
-        var helper = Path.Combine(AppContext.BaseDirectory, "firewall-allow.vbs");
+        var helper = Path.Combine(AppContext.BaseDirectory, "firewall-allow.cmd");
         if (!File.Exists(helper))
         {
             ShowFirewallError(
@@ -578,10 +578,11 @@ public static class ServerDashboard
 
         try
         {
+            // Rare path (install firewall skipped). One UAC on cmd + hidden netsh — not WScript/PS.
             var psi = new ProcessStartInfo
             {
-                FileName = Path.Combine(Environment.SystemDirectory, "wscript.exe"),
-                Arguments = $"//B //Nologo \"{helper}\"",
+                FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments = $"/d /c \"\"{helper}\"\"",
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden,
