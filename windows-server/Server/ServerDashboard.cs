@@ -92,32 +92,6 @@ public static class ServerDashboard
         _thread.Start();
     }
 
-    /// <summary>
-    /// Restore and surface the dashboard, e.g. when the user launches the app again while it is
-    /// already running. Safe to call from any thread and when no window exists.
-    /// </summary>
-    public static void BringToFront()
-    {
-        var form = _form;
-        if (form == null || form.IsDisposed) return;
-        try
-        {
-            void Restore()
-            {
-                if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
-                form.Show();
-                form.Activate();
-                // Windows can refuse the foreground change to a background process; a momentary
-                // topmost flip lifts the window into view without pinning it there.
-                form.TopMost = true;
-                form.TopMost = false;
-            }
-            if (form.InvokeRequired) form.BeginInvoke((Action)Restore);
-            else Restore();
-        }
-        catch { /* window closed; ignore */ }
-    }
-
     public static void SetLocalIp(string? localIp, int port)
     {
         var form = _form;
@@ -171,9 +145,8 @@ public static class ServerDashboard
         form.Load += (_, _) =>
         {
             RefreshFirewallUi();
-            // These read _form, which Start() only assigns once BuildForm returns, so they have to
-            // run here rather than inline below: called earlier they silently no-op and the
-            // license card renders an empty band where its status line belongs.
+            // Must run here, not in BuildForm: they read _form, which Start() assigns only after
+            // BuildForm returns, so calling them earlier silently no-ops.
             UpdateTierUi();
             RefreshConnectionUi();
             if (Updater.Available != null) ReflectUpdate(Updater.Available);
@@ -183,9 +156,8 @@ public static class ServerDashboard
             form.ApplyRoundedCorners();
         };
 
-        // Surface above the installer/browser on launch so the PIN and address are seen, then
-        // step aside for good the first time the user works in another window. Staying topmost
-        // for the whole session makes the dashboard hover over everything they do.
+        // Starts topmost so the PIN is visible over the installer, then drops it for good once the
+        // user works elsewhere — staying topmost all session makes it hover over everything.
         form.Deactivate += (_, _) => { if (form.TopMost) form.TopMost = false; };
 
         form.FormClosed += (_, _) => { try { _onClose?.Invoke(); } catch { } };
@@ -290,10 +262,6 @@ public static class ServerDashboard
         return stack;
     }
 
-    /// <summary>
-    /// Live "is anything actually talking to this server" line. Without it the window can only say
-    /// it started, which leaves users guessing whether the phone reached the PC.
-    /// </summary>
     private static Control BuildConnectionRow()
     {
         var row = new FlowLayoutPanel
@@ -537,8 +505,6 @@ public static class ServerDashboard
 
         var (inputPanel, input) = MakeRoundedInput(240, PlaceholderKey);
         _activateInput = input;
-        // Secondary, not filled green: activation is the least-used action here, and a saturated
-        // fill made it the loudest thing on a window whose green is meant to signal "running".
         _activateButton = MakeSecondaryButton("Activate");
         _activateButton.Margin = new Padding(0, 0, 0, 0);
         _activateButton.Click += OnActivateClicked;

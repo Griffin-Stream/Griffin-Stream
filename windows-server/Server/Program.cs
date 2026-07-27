@@ -48,7 +48,6 @@ class Program
             if (!createdNew)
             {
                 Console.WriteLine("Griffin Stream Server is already running.");
-                SingleInstance.ActivateExistingInstance();
                 return;
             }
         }
@@ -127,7 +126,6 @@ class Program
         {
             // Closing the dashboard stops the server (users can minimize to keep it running).
             ServerDashboard.Start(securityManager, port, RequestShutdown);
-            SingleInstance.ListenForActivation(ServerDashboard.BringToFront);
         }
 
         // Best-effort check for a newer release. The GUI surfaces an "Update available" affordance
