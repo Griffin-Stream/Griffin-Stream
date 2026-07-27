@@ -37,6 +37,7 @@ public class ClientConnection
     private string _pendingLabel = "Device";
     private bool _pendingIsPairing;
     private byte[]? _authenticatedPubKey; // enrolled key of this session (for unpair/last-seen)
+    private bool _reportedToDashboard;    // guards the dashboard's connected-device count
 
     private const byte AuthTypeKeyBegin = 0x10;
     private const byte AuthTypePairBegin = 0x11;
@@ -175,6 +176,11 @@ public class ClientConnection
             lock (_sessionLock)
             {
                 if (_activeConnection == this) _activeConnection = null;
+            }
+            if (_reportedToDashboard)
+            {
+                _reportedToDashboard = false;
+                ServerDashboard.DeviceDisconnected();
             }
             try { _sessionCts?.Dispose(); } catch { }
         }
@@ -907,6 +913,8 @@ public class ClientConnection
 
         _authenticated = true;
         _authenticatedPubKey = pubKey;
+        _reportedToDashboard = true;
+        ServerDashboard.DeviceConnected(_pendingLabel);
 
         if (_protocolHandler != null)
         {

@@ -48,6 +48,7 @@ class Program
             if (!createdNew)
             {
                 Console.WriteLine("Griffin Stream Server is already running.");
+                SingleInstance.ActivateExistingInstance();
                 return;
             }
         }
@@ -119,13 +120,14 @@ class Program
         var discoveryResponder = new DiscoveryResponder(port);
         discoveryResponder.Start();
 
-        // Show the pairing PIN + connection address in a clear, always-on-top window so users don't
-        // have to hunt for the PIN in the scrolling console. Opt out with --no-window (e.g. headless).
+        // Show the pairing PIN + connection address in a clear window so users don't have to hunt
+        // for the PIN in the scrolling console. Opt out with --no-window (e.g. headless).
         bool showWindow = !args.Any(a => string.Equals(a, "--no-window", StringComparison.OrdinalIgnoreCase));
         if (showWindow)
         {
             // Closing the dashboard stops the server (users can minimize to keep it running).
             ServerDashboard.Start(securityManager, port, RequestShutdown);
+            SingleInstance.ListenForActivation(ServerDashboard.BringToFront);
         }
 
         // Best-effort check for a newer release. The GUI surfaces an "Update available" affordance

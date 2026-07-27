@@ -42,6 +42,12 @@ public static class ServerDashboard
     private static Label? _instructions;
     private static Label? _closeNote;
 
+    // Live device-session state, driven by ClientConnection as devices authenticate and drop.
+    private static StatusDot? _connectionDot;
+    private static Label? _connectionLabel;
+    private static int _connectedDevices;
+    private static string? _connectedLabel;
+
     // ── Brand palette (exact match to the Android app theme, Color.kt) ──
     private static readonly Color Bg          = Color.FromArgb(0x0A, 0x0A, 0x0C);
     private static readonly Color Surface     = Color.FromArgb(0x12, 0x12, 0x1A);
@@ -84,6 +90,32 @@ public static class ServerDashboard
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.IsBackground = true;
         _thread.Start();
+    }
+
+    /// <summary>
+    /// Restore and surface the dashboard, e.g. when the user launches the app again while it is
+    /// already running. Safe to call from any thread and when no window exists.
+    /// </summary>
+    public static void BringToFront()
+    {
+        var form = _form;
+        if (form == null || form.IsDisposed) return;
+        try
+        {
+            void Restore()
+            {
+                if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
+                form.Show();
+                form.Activate();
+                // Windows can refuse the foreground change to a background process; a momentary
+                // topmost flip lifts the window into view without pinning it there.
+                form.TopMost = true;
+                form.TopMost = false;
+            }
+            if (form.InvokeRequired) form.BeginInvoke((Action)Restore);
+            else Restore();
+        }
+        catch { /* window closed; ignore */ }
     }
 
     public static void SetLocalIp(string? localIp, int port)
@@ -139,17 +171,26 @@ public static class ServerDashboard
         form.Load += (_, _) =>
         {
             RefreshFirewallUi();
+            // These read _form, which Start() only assigns once BuildForm returns, so they have to
+            // run here rather than inline below: called earlier they silently no-op and the
+            // license card renders an empty band where its status line belongs.
+            UpdateTierUi();
+            RefreshConnectionUi();
+            if (Updater.Available != null) ReflectUpdate(Updater.Available);
             FitFormToContent(form);
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
             form.Location = new Point(wa.X + (wa.Width - form.Width) / 2, wa.Y + (wa.Height - form.Height) / 2);
             form.ApplyRoundedCorners();
         };
 
+        // Surface above the installer/browser on launch so the PIN and address are seen, then
+        // step aside for good the first time the user works in another window. Staying topmost
+        // for the whole session makes the dashboard hover over everything they do.
+        form.Deactivate += (_, _) => { if (form.TopMost) form.TopMost = false; };
+
         form.FormClosed += (_, _) => { try { _onClose?.Invoke(); } catch { } };
 
-        UpdateTierUi();
         LicenseManager.TierChanged += _ => UpdateTierUi();
-        if (Updater.Available != null) ReflectUpdate(Updater.Available);
         Updater.UpdateFound += info => ReflectUpdate(info);
 
         return form;
@@ -214,6 +255,7 @@ public static class ServerDashboard
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         stack.Controls.Add(BuildHero());
+        stack.Controls.Add(BuildConnectionRow());
         stack.Controls.Add(BuildAddressCard(port));
         stack.Controls.Add(BuildPinCard(pin));
         stack.Controls.Add(BuildLicenseCard());
@@ -246,6 +288,82 @@ public static class ServerDashboard
         stack.Controls.Add(_closeNote);
 
         return stack;
+    }
+
+    /// <summary>
+    /// Live "is anything actually talking to this server" line. Without it the window can only say
+    /// it started, which leaves users guessing whether the phone reached the PC.
+    /// </summary>
+    private static Control BuildConnectionRow()
+    {
+        var row = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Color.Transparent,
+            Margin = new Padding(2, 0, 2, 12)
+        };
+
+        _connectionDot = new StatusDot
+        {
+            Width = 10, Height = 10, Margin = new Padding(0, 5, 8, 0),
+            DotColor = TextMuted, BackColor = Color.Transparent
+        };
+        row.Controls.Add(_connectionDot);
+
+        _connectionLabel = new Label
+        {
+            Text = "Waiting for a phone to connect", Font = new Font("Segoe UI", 9f),
+            ForeColor = TextSecondary, AutoSize = true, BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        row.Controls.Add(_connectionLabel);
+
+        return row;
+    }
+
+    /// <summary>Called when a device finishes authenticating.</summary>
+    public static void DeviceConnected(string label)
+    {
+        Interlocked.Increment(ref _connectedDevices);
+        _connectedLabel = string.IsNullOrWhiteSpace(label) ? null : label;
+        RefreshConnectionUi();
+    }
+
+    /// <summary>Called when an authenticated device's session ends.</summary>
+    public static void DeviceDisconnected()
+    {
+        if (Interlocked.Decrement(ref _connectedDevices) < 0) Interlocked.Exchange(ref _connectedDevices, 0);
+        RefreshConnectionUi();
+    }
+
+    private static void RefreshConnectionUi()
+    {
+        var form = _form;
+        var dot = _connectionDot;
+        var label = _connectionLabel;
+        if (form == null || dot == null || label == null || form.IsDisposed) return;
+
+        int count = Volatile.Read(ref _connectedDevices);
+        void Apply()
+        {
+            if (count <= 0)
+            {
+                dot.DotColor = TextMuted;
+                label.Text = "Waiting for a phone to connect";
+                label.ForeColor = TextSecondary;
+            }
+            else
+            {
+                dot.DotColor = Green;
+                label.Text = count == 1
+                    ? $"Connected \u00b7 {_connectedLabel ?? "phone"}"
+                    : $"{count} devices connected";
+                label.ForeColor = Green;
+            }
+            dot.Invalidate();
+        }
+        try { if (form.InvokeRequired) form.BeginInvoke((Action)Apply); else Apply(); }
+        catch { /* window closed; ignore */ }
     }
 
     private static Control BuildNetworkAccessSection()
@@ -367,7 +485,7 @@ public static class ServerDashboard
     private static Control BuildAddressCard(int port)
     {
         var table = NewCardTable(2);
-        table.Controls.Add(MakeCaption("CONNECT TO THIS ADDRESS", Green), 0, 0);
+        table.Controls.Add(MakeCaption("CONNECT TO THIS ADDRESS", TextSecondary), 0, 0);
         _addressLabel = new Label
         {
             Text = $"detecting IP… : {port}", Font = new Font("Consolas", 15f, FontStyle.Bold),
@@ -381,7 +499,7 @@ public static class ServerDashboard
     private static Control BuildPinCard(string pin)
     {
         var table = NewCardTable(2);
-        table.Controls.Add(MakeCaption("PAIRING PIN", Green), 0, 0);
+        table.Controls.Add(MakeCaption("PAIRING PIN", TextSecondary), 0, 0);
 
         // Digit cells: a clean, centered OTP-style row (the PIN is typed on the phone, so no copy button).
         var cells = new FlowLayoutPanel
@@ -400,7 +518,7 @@ public static class ServerDashboard
     private static Control BuildLicenseCard()
     {
         var table = NewCardTable(4);
-        table.Controls.Add(MakeCaption("LICENSE", Gold), 0, 0);
+        table.Controls.Add(MakeCaption("LICENSE", TextSecondary), 0, 0);
 
         _licenseTitle = new Label
         {
@@ -419,7 +537,9 @@ public static class ServerDashboard
 
         var (inputPanel, input) = MakeRoundedInput(240, PlaceholderKey);
         _activateInput = input;
-        _activateButton = MakePrimaryButton("Activate");
+        // Secondary, not filled green: activation is the least-used action here, and a saturated
+        // fill made it the loudest thing on a window whose green is meant to signal "running".
+        _activateButton = MakeSecondaryButton("Activate");
         _activateButton.Margin = new Padding(0, 0, 0, 0);
         _activateButton.Click += OnActivateClicked;
 
