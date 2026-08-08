@@ -30,6 +30,8 @@ public static class ServerDashboard
     private static TextBox? _activateInput;
     private static Button? _activateButton;
     private static Panel? _activateRow;
+    private static Button? _deactivateButton;
+    private static Panel? _deactivateRow;
 
     private static Button? _debugButton;
     private static Button? _updateButton;
@@ -485,7 +487,7 @@ public static class ServerDashboard
 
     private static Control BuildLicenseCard()
     {
-        var table = NewCardTable(4);
+        var table = NewCardTable(5);
         table.Controls.Add(MakeCaption("LICENSE", TextSecondary), 0, 0);
 
         _licenseTitle = new Label
@@ -519,6 +521,18 @@ public static class ServerDashboard
         _activateRow.Controls.Add(inputPanel);
         _activateRow.Controls.Add(_activateButton);
         table.Controls.Add(_activateRow, 0, 3);
+
+        _deactivateButton = MakeSecondaryButton("Deactivate this PC");
+        _deactivateButton.Margin = new Padding(0, 0, 0, 0);
+        _deactivateButton.Click += OnDeactivateClicked;
+        _deactivateRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Color.Transparent,
+            Anchor = AnchorStyles.None, Margin = new Padding(0, 10, 0, 0), Visible = false
+        };
+        _deactivateRow.Controls.Add(_deactivateButton);
+        table.Controls.Add(_deactivateRow, 0, 4);
 
         return WrapCard(table);
     }
@@ -575,7 +589,6 @@ public static class ServerDashboard
         void Apply()
         {
             bool isPro = LicenseManager.CurrentTier == ServerTier.Pro;
-            bool beta = LicenseManager.BetaFreePro;
 
             if (_tierBadge != null)
             {
@@ -585,28 +598,19 @@ public static class ServerDashboard
                 _tierBadge.Invalidate();
             }
 
-            if (beta)
-            {
-                if (_licenseTitle != null) { _licenseTitle.Text = "Pro — free during the beta"; _licenseTitle.ForeColor = Gold; }
-                if (_licenseBody != null)
-                {
-                    _licenseBody.Text = "All Pro features are unlocked for testers on this build. " +
-                                        "No license key needed — just connect from the app.";
-                    _licenseBody.ForeColor = TextSecondary;
-                }
-                if (_activateRow != null) _activateRow.Visible = false;
-            }
-            else if (isPro)
+            if (isPro)
             {
                 if (_licenseTitle != null) { _licenseTitle.Text = "Pro is active on this PC"; _licenseTitle.ForeColor = Green; }
                 if (_licenseBody != null) { _licenseBody.Text = LicenseManager.StatusText; _licenseBody.ForeColor = TextSecondary; }
                 if (_activateRow != null) _activateRow.Visible = false;
+                if (_deactivateRow != null) _deactivateRow.Visible = true;
             }
             else
             {
                 if (_licenseTitle != null) { _licenseTitle.Text = "Free tier"; _licenseTitle.ForeColor = TextSecondary; }
                 if (_licenseBody != null) { _licenseBody.Text = "Paste a Pro license key to unlock the full experience."; _licenseBody.ForeColor = TextSecondary; }
                 if (_activateRow != null) _activateRow.Visible = true;
+                if (_deactivateRow != null) _deactivateRow.Visible = false;
                 if (_activateInput != null && string.IsNullOrWhiteSpace(_activateInput.Text))
                 {
                     _activateInput.Text = PlaceholderKey;
@@ -641,6 +645,32 @@ public static class ServerDashboard
         button.Text = original;
         button.Enabled = true;
         if (_licenseBody != null) { _licenseBody.ForeColor = ok ? Green : Danger; _licenseBody.Text = message; }
+        if (ok) UpdateTierUi();
+    }
+
+    private static async void OnDeactivateClicked(object? sender, EventArgs e)
+    {
+        var button = _deactivateButton;
+        if (button == null) return;
+
+        var confirm = MessageBox.Show(
+            "Deactivate Pro on this PC? That frees one seat so you can activate on another computer.",
+            "Deactivate Pro",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes) return;
+
+        button.Enabled = false;
+        var original = button.Text;
+        button.Text = "Deactivating…";
+        if (_licenseBody != null) { _licenseBody.ForeColor = TextSecondary; _licenseBody.Text = "Contacting the license server…"; }
+
+        var (ok, message) = await LicenseManager.DeactivateAsync();
+
+        button.Text = original;
+        button.Enabled = true;
+        if (_licenseBody != null) { _licenseBody.ForeColor = ok ? TextSecondary : Danger; _licenseBody.Text = message; }
+        UpdateTierUi();
     }
 
     private static void OnAllowPhoneConnectionsClicked(object? sender, EventArgs e)

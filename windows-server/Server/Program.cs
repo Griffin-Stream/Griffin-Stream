@@ -95,13 +95,12 @@ class Program
         // Initialize WASAPI audio capture (native Windows, no VB-Cable required)
         var audioCapture = new WasapiAudioCaptureService();
 
-        // Resolve the Free/Pro tier (BETA_FREE_PRO flag, or a cached/online-validated license) before
-        // any client connects. Keep an active client's tier in sync if a license is activated at runtime.
+        // Resolve Free/Pro from cache / Dodo before clients connect; keep clients in sync on activate.
         await LicenseManager.InitializeAsync();
         LicenseManager.TierChanged += _ => ClientConnection.ResendServerInfoToActive();
         Console.WriteLine($"[License] Server tier: {LicenseManager.CurrentTier} ({LicenseManager.StatusText})");
 
-        // Headless activation for --no-window installs: --license <key>. GUI users use the Activate Pro box.
+        // Headless: --license <key>. GUI uses the Activate box.
         var licenseArgIdx = Array.FindIndex(args, a => string.Equals(a, "--license", StringComparison.OrdinalIgnoreCase));
         if (licenseArgIdx >= 0 && licenseArgIdx + 1 < args.Length)
         {
