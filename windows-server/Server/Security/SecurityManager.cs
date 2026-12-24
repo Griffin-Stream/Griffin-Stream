@@ -59,10 +59,7 @@ public class SecurityManager
         await sslStream.AuthenticateAsServerAsync(
             _serverCertificate,
             clientCertificateRequired: false,
-            // Tls12 required for Windows 10 (Schannel has no TLS 1.3 server support there).
-            // Win11 negotiates Tls13 when both sides offer it.
-            enabledSslProtocols: System.Security.Authentication.SslProtocols.Tls12
-                | System.Security.Authentication.SslProtocols.Tls13,
+            enabledSslProtocols: System.Security.Authentication.SslProtocols.Tls13,
             checkCertificateRevocation: false);
         Console.WriteLine($"TLS negotiated: {sslStream.SslProtocol}");
         return sslStream;

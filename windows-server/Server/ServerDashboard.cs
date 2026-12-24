@@ -542,8 +542,16 @@ public static class ServerDashboard
         _debugButton = MakeSecondaryButton(ConsoleTee.IsConsoleVisible ? "Hide debug log" : "Show debug log");
         _debugButton.Click += (_, _) =>
         {
-            bool visible = ConsoleTee.ToggleConsole();
-            if (_debugButton != null) _debugButton.Text = visible ? "Hide debug log" : "Show debug log";
+            try
+            {
+                bool visible = ConsoleTee.ToggleConsole();
+                if (_debugButton != null) _debugButton.Text = visible ? "Hide debug log" : "Show debug log";
+            }
+            catch
+            {
+                if (_debugButton != null)
+                    _debugButton.Text = ConsoleTee.IsConsoleVisible ? "Hide debug log" : "Show debug log";
+            }
         };
 
         _updateButton = MakeSecondaryButton("Check for updates");
