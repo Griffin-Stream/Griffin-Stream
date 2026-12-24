@@ -14,10 +14,10 @@ namespace PCRemote.Server.Logging;
 /// Console writes are pumped on a dedicated background thread so a stuck/selected console
 /// (scrollbar drag, Quick Edit selection) cannot block capture/encode/stream threads.
 /// The app ships as a WinExe (no console by default). The GUI's "Show debug log" toggle calls
-/// <see cref="ShowConsole"/> which allocates a console (once), wires stdin/stdout to it, and
-/// replays the buffered history. <see cref="HideConsole"/> hides the window with ShowWindow —
-/// it does not FreeConsole. Detaching while Program.cs is blocked in Console.ReadLine, or
-/// letting the user close the console with X (CTRL_CLOSE_EVENT), kills or desyncs the process.
+/// <see cref="ShowConsole"/> which allocates a console, wires stdin/stdout to it, and replays
+/// the buffered history. <see cref="HideConsole"/> calls FreeConsole. The command loop must
+/// not block in ReadLine across that detach (it polls KeyAvailable). Do not ShowWindow(SW_HIDE)
+/// a still-attached console or strip SC_CLOSE — those patterns trip Smart App Control.
 /// </summary>
 public sealed class ConsoleTee : TextWriter
 {
@@ -195,9 +195,6 @@ public sealed class ConsoleTee : TextWriter
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool FreeConsole();
 
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetConsoleWindow();
-
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetStdHandle(int nStdHandle);
 
@@ -210,21 +207,8 @@ public sealed class ConsoleTee : TextWriter
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
 
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
-
-    [DllImport("user32.dll")]
-    private static extern bool DeleteMenu(IntPtr hMenu, uint uPosition, uint uFlags);
-
     private const int STD_OUTPUT_HANDLE = -11;
     private const int STD_INPUT_HANDLE = -10;
-    private const int SW_HIDE = 0;
-    private const int SW_SHOW = 5;
-    private const uint SC_CLOSE = 0xF060;
-    private const uint MF_BYCOMMAND = 0;
     private const uint ENABLE_QUICK_EDIT_MODE = 0x0040;
     private const uint ENABLE_EXTENDED_FLAGS = 0x0080;
 
@@ -246,31 +230,13 @@ public sealed class ConsoleTee : TextWriter
         catch { /* best effort */ }
     }
 
-    /// <summary>
-    /// Remove Close from the console system menu. Closing that window sends CTRL_CLOSE_EVENT,
-    /// which Windows uses to terminate the whole WinExe process — it looks like a crash.
-    /// </summary>
-    private static void DisableConsoleClose()
-    {
-        try
-        {
-            var hwnd = GetConsoleWindow();
-            if (hwnd == IntPtr.Zero) return;
-            var menu = GetSystemMenu(hwnd, false);
-            if (menu == IntPtr.Zero) return;
-            DeleteMenu(menu, SC_CLOSE, MF_BYCOMMAND);
-        }
-        catch { /* best effort */ }
-    }
-
-    /// <summary>Wire stdin/stdout to the allocated console. Call once after AllocConsole.</summary>
+    /// <summary>Wire stdin/stdout to the freshly allocated console.</summary>
     private void AttachStdio()
     {
         var outHandle = GetStdHandle(STD_OUTPUT_HANDLE);
         var outStream = new FileStream(new SafeFileHandle(outHandle, ownsHandle: false), FileAccess.Write);
         _consoleWriter = new StreamWriter(outStream, new UTF8Encoding(false)) { AutoFlush = true };
 
-        // Point stdin at the console so interactive commands (devices/remove) work.
         var inHandle = GetStdHandle(STD_INPUT_HANDLE);
         var inStream = new FileStream(new SafeFileHandle(inHandle, ownsHandle: false), FileAccess.Read);
         Console.SetIn(new StreamReader(inStream));
@@ -282,26 +248,17 @@ public sealed class ConsoleTee : TextWriter
         lock (_consoleGate)
         {
             if (IsConsoleVisible || _instance == null) return;
-            bool firstAlloc = _instance._consoleWriter == null;
             try
             {
-                var hwnd = GetConsoleWindow();
-                if (hwnd == IntPtr.Zero)
+                if (!AllocConsole())
                 {
+                    // Stale attach from a failed hide — drop it and try once more.
+                    try { FreeConsole(); } catch { }
                     if (!AllocConsole()) return;
-                    hwnd = GetConsoleWindow();
-                    try { SetConsoleTitle("Griffin Stream Server - Debug Log"); } catch { }
-                    DisableQuickEditMode();
-                    DisableConsoleClose();
-                    if (firstAlloc) _instance.AttachStdio();
                 }
-                else
-                {
-                    DisableConsoleClose();
-                    if (firstAlloc) _instance.AttachStdio();
-                }
-
-                if (hwnd != IntPtr.Zero) ShowWindow(hwnd, SW_SHOW);
+                try { SetConsoleTitle("Griffin Stream Server - Debug Log"); } catch { }
+                DisableQuickEditMode();
+                _instance.AttachStdio();
 
                 IsConsoleVisible = true;
                 _instance.StartConsolePump();
@@ -317,19 +274,16 @@ public sealed class ConsoleTee : TextWriter
             catch
             {
                 try { _instance.StopConsolePump(); } catch { }
-                if (firstAlloc)
-                {
-                    try { FreeConsole(); } catch { }
-                    _instance._consoleWriter = null;
-                }
+                try { FreeConsole(); } catch { }
+                _instance._consoleWriter = null;
                 IsConsoleVisible = false;
             }
         }
     }
 
     /// <summary>
-    /// Hide the console window. The server keeps running. Does not FreeConsole — detaching
-    /// races with the command-loop ReadLine and leaves AllocConsole failing on the next Show.
+    /// Detach the console window. The server keeps running. Sets IsConsoleVisible false first so
+    /// the command loop leaves stdin before FreeConsole.
     /// </summary>
     public static void HideConsole()
     {
@@ -338,10 +292,12 @@ public sealed class ConsoleTee : TextWriter
             if (!IsConsoleVisible || _instance == null) return;
             try
             {
-                var hwnd = GetConsoleWindow();
-                if (hwnd != IntPtr.Zero) ShowWindow(hwnd, SW_HIDE);
                 IsConsoleVisible = false;
                 _instance.StopConsolePump();
+                try { Console.SetIn(StreamReader.Null); } catch { }
+                try { _instance._consoleWriter?.Dispose(); } catch { }
+                _instance._consoleWriter = null;
+                FreeConsole();
             }
             catch { /* best effort */ }
             finally { IsConsoleVisible = false; }

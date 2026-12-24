@@ -195,6 +195,18 @@ class Program
                         announced = true;
                     }
 
+                    // Poll so HideConsole can FreeConsole without racing a blocked ReadLine
+                    // (that race crashes the process, and a hidden still-attached console trips SAC).
+                    try
+                    {
+                        if (!Console.KeyAvailable)
+                        {
+                            Thread.Sleep(100);
+                            continue;
+                        }
+                    }
+                    catch { Thread.Sleep(400); continue; }
+
                     string? line;
                     try { line = Console.ReadLine(); }
                     catch { Thread.Sleep(400); continue; }
